@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>1日の予定表 (24時間時計型)</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-datalabels@2.0.0"></script>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            max-width: 1000px;
+            margin: 0 auto;
+            padding: 20px;
+            background-color: #f4f7f6;
+            color: #333;
+        }
+        h1 {
+            text-align: center;
+            color: #2c3e50;
+        }
+        .container {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 30px;
+            background: #fff;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.1);
+        }
+        .input-section {
+            flex: 1;
+            min-width: 300px;
+        }
+        .display-section {
+            flex: 2;
+            min-width: 400px;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        h3 {
+            border-bottom: 2px solid #ecf0f1;
+            padding-bottom: 10px;
+            margin-bottom: 20px;
+            color: #34495e;
+        }
+        .form-group {
+            margin-bottom: 20px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        input[type="time"], input[type="text"] {
+            padding: 10px;
+            border: 1px solid #bdc3c7;
+            border-radius: 6px;
+            font-size: 16px;
+        }
+        input[type="text"] {
+            flex-grow: 1;
+        }
+        button {
+            padding: 10px 20px;
+            background-color: #3498db;
+            color: white;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 16px;
+            transition: background-color 0.3s;
+        }
+        button:hover {
+            background-color: #2980b9;
+        }
+        .btn-danger {
+            background-color: #e74c3c;
+            padding: 6px 12px;
+            font-size: 14px;
+        }
+        .btn-danger:hover {
+            background-color: #c0392b;
+        }
+        ul {
+            list-style-type: none;
+            padding: 0;
+        }
+        li {
+            background: #ecf0f1;
+            margin-bottom: 10px;
+            padding: 12px;
+            border-radius: 8px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .chart-wrapper {
+            position: relative;
+            width: 100%;
+            max-width: 600px;
+            height: 600px; /* グラフが潰れないように高さを固定 */
+            margin: 0 auto;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>1日の予定表</h1>
+
+    <div class="container">
+        <div class="input-section">
+            <h3>予定を追加</h3>
+            <div class="form-group">
+                <label for="startTime">開始:</label>
+                <input type="time" id="startTime" required>
+                <label for="endTime">終了:</label>
+                <input type="time" id="endTime">
+            </div>
+            <div class="form-group">
+                <input type="text" id="activity" placeholder="やること (例: 数学)" required>
+                <button onclick="addSchedule()">追加</button>
+            </div>
+            
+            <h3>予定リスト</h3>
+            <ul id="scheduleList"></ul>
+        </div>
+
+        <div class="display-section">
+            <h3>24時間スケジュール</h3>
+            <div class="chart-wrapper">
+                <canvas id="scheduleChart"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // DataLabelsプラグインを登録
+        Chart.register(ChartDataLabels);
+
+        let scheduleData = JSON.parse(sessionStorage.getItem('dailySchedule')) || [];
+        let chartInstance = null;
+
+        // 色の管理
+        let colorMap = { '空き時間': '#e0e0e0' };
+        const getNextColor = (() => {
+            const colors = [
+                '#3498db', '#e74c3c', '#2ecc71', '#f1c40f', '#9b59b6', 
+                '#1abc9c', '#d35400', '#34495e', '#7f8c8d'
+            ];
+            let index = 0;
+            return () => colors[index++ % colors.length];
+        })();
+
+        function getColorForActivity(activity) {
+            if (!colorMap[activity]) {
+                colorMap[activity] = getNextColor();
+            }
+            return colorMap[activity];
+        }
+
+        function timeToMinutes(timeStr) {
+            if (!timeStr) return 0;
+            const [hours, minutes] = timeStr.split(':').map(Number);
+            return hours * 60 + minutes;
+        }
+
+        // グラフの外側に時刻の目盛りと数字を描画するカスタムプラグイン
+        const outerLabelsPlugin = {
+            id: 'outerLabels',
+            afterDraw: (chart) => {
+                const { ctx, chartArea: { top, left, width, height } } = chart;
+                const meta = chart.getDatasetMeta(0);
+                
+                // データがない場合は描画しない
+                if (!meta.data || meta.data.length === 0) return;
+                
+                const centerX = left + width / 2;
+                const centerY = top + height / 2;
+                const outerRadius = meta.data[0].outerRadius; // 円グラフの外側の半径
+
+                ctx.save();
+                ctx.font = 'bold 14px "Segoe UI", Tahoma, Geneva, Verdana, sans-serif';
+                ctx.fillStyle = '#444';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+
+                // 0時〜23時の目盛りと数字を描画
+                for (let i = 0; i < 24; i++) {
+                    // 0時が真上(-90度)になるよう角度を計算 (1時間 = 15度)
+                    const angle = (i * 15 - 90) * (Math.PI / 180);
+                    
+                    // 数字の描画位置
+                    const textRadius = outerRadius + 22; 
+                    const x = centerX + Math.cos(angle) * textRadius;
+                    const y = centerY + Math.sin(angle) * textRadius;
+
+                    // 目盛り線の描画位置
+                    const tickStartRadius = outerRadius + 2;
+                    const tickEndRadius = outerRadius + 10;
+                    const startX = centerX + Math.cos(angle) * tickStartRadius;
+                    const startY = centerY + Math.sin(angle) * tickStartRadius;
+                    const endX = centerX + Math.cos(angle) * tickEndRadius;
+                    const endY = centerY + Math.sin(angle) * tickEndRadius;
+
+                    // 目盛り線
+                    ctx.beginPath();
+                    ctx.moveTo(startX, startY);
+                    ctx.lineTo(endX, endY);
+                    ctx.strokeStyle = '#aaa';
+                    ctx.lineWidth = 1.5;
+                    ctx.stroke();
+
+                    // 数字
+                    ctx.fillText(i.toString(), x, y);
+                }
+                ctx.restore();
+            }
+        };
+
+        function render() {
+            scheduleData.sort((a, b) => a.startTime.localeCompare(b.startTime));
+            const listElement = document.getElementById('scheduleList');
+            listElement.innerHTML = '';
+            scheduleData.forEach((item, index) => {
+                const li = document.createElement('li');
+                const timeText = item.endTime ? `${item.startTime}〜${item.endTime}` : item.startTime;
+                const color = getColorForActivity(item.activity);
+                li.innerHTML = `
+                    <span>
+                        <span style="display:inline-block;width:12px;height:12px;background-color:${color};margin-right:8px;border-radius:50%;"></span>
+                        <strong>${timeText}</strong> ${item.activity}
+                    </span>
+                    <button class="btn-danger" onclick="deleteSchedule(${index})">削除</button>
+                `;
+                listElement.appendChild(li);
+            });
+            updateChart();
+            sessionStorage.setItem('dailySchedule', JSON.stringify(scheduleData));
+        }
+
+        function updateChart() {
+            const ctx = document.getElementById('scheduleChart').getContext('2d');
+            if (chartInstance) chartInstance.destroy();
+
+            // 予定を0:00〜24:00(1440分)の形式に変換
+            let blocks = [];
+            scheduleData.forEach(item => {
+                if (item.startTime && item.endTime) {
+                    let s = timeToMinutes(item.startTime);
+                    let e = timeToMinutes(item.endTime);
+                    // 日をまたぐ場合（例: 22:00〜02:00）は2つのブロックに分割
+                    if (e < s) {
+                        blocks.push({ start: s, end: 1440, label: item.activity });
+                        blocks.push({ start: 0, end: e, label: item.activity });
+                    } else {
+                        blocks.push({ start: s, end: e, label: item.activity });
+                    }
+                }
+            });
+            blocks.sort((a, b) => a.start - b.start);
+
+            // グラフ用のデータ配列を作成（空き時間を自動挿入）
+            const labels = [];
+            const data = [];
+            const backgroundColors = [];
+            let currentMin = 0;
+
+            blocks.forEach(b => {
+                if (b.start < currentMin) b.start = currentMin; // 重複を防止
+                if (b.start >= b.end) return;
+                
+                // 予定と予定の間に空き時間がある場合
+                if (b.start > currentMin) {
+                    labels.push("空き時間");
+                    data.push(b.start - currentMin);
+                    backgroundColors.push(getColorForActivity("空き時間"));
+                }
+                
+                // 予定の挿入
+                labels.push(b.label);
+                data.push(b.end - b.start);
+                backgroundColors.push(getColorForActivity(b.label));
+                currentMin = b.end;
+            });
+
+            // 最後の予定から24:00までの空き時間
+            if (currentMin < 1440) {
+                labels.push("空き時間");
+                data.push(1440 - currentMin);
+                backgroundColors.push(getColorForActivity("空き時間"));
+            }
+
+            // グラフの描画
+            chartInstance = new Chart(ctx, {
+                type: 'pie', // パイチャート
+                data: {
+                    labels: labels,
+                    datasets: [{
+                        data: data,
+                        backgroundColor: backgroundColors,
+                        borderWidth: 1,
+                        borderColor: '#ffffff'
+                    }]
+                },
+                plugins: [outerLabelsPlugin], // 時刻表示のカスタムプラグインを追加
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    layout: {
+                        padding: 40 // 外側の時刻表示のための余白
+                    },
+                    rotation: 0, // 描画の開始位置を0度（真上＝0時）に設定
+                    plugins: {
+                        datalabels: { // グラフ内の文字表示設定
+                            color: '#fff',
+                            font: {
+                                weight: 'bold',
+                                size: 14
+                            },
+                            formatter: (value, context) => {
+                                const label = context.chart.data.labels[context.dataIndex];
+                                // 所要時間が短い（45分未満）場合や空き時間は文字を非表示にする
+                                if (value < 45 || label === '空き時間') {
+                                   return null;
+                                }
+                                return label;
+                            }
+                        },
+                        tooltip: {
+                            callbacks: {
+                                label: function(context) {
+                                    const mins = context.raw;
+                                    const h = Math.floor(mins / 60);
+                                    const m = mins % 60;
+                                    const timeStr = (h > 0 ? h + '時間' : '') + (m > 0 ? m + '分' : '');
+                                    return `${context.label}: ${timeStr}`;
+                                }
+                            }
+                        },
+                        legend: {
+                            display: false // 凡例は非表示
+                        }
+                    }
+                }
+            });
+        }
+
+        function addSchedule() {
+            const startTime = document.getElementById('startTime').value;
+            const endTime = document.getElementById('endTime').value;
+            const activity = document.getElementById('activity').value;
+            
+            if (!startTime || !activity) {
+                alert("開始時間とやることは必須項目です。");
+                return;
+            }
+            
+            scheduleData.push({ startTime, endTime, activity });
+            document.getElementById('startTime').value = '';
+            document.getElementById('endTime').value = '';
+            document.getElementById('activity').value = '';
+            render();
+        }
+
+        function deleteSchedule(index) {
+            scheduleData.splice(index, 1);
+            render();
+        }
+
+        // 初期描画
+        render();
+    </script>
+</body>
+</html>
